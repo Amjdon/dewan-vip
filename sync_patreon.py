@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""
+Patreon -> VRChat VIP list sync.
+
+Reads the active patrons of your Patreon campaign and writes their VRChat
+display names to vip.txt (one name per line). The VRChat world (VipGate.cs)
+loads that file from GitHub Pages.
+
+Where the VRChat name comes from:
+  The "note" you write on each member in Patreon (Audience / Relationship
+  manager). Put a line like:
+      vrc: Their VRChat Name
+  Patrons without such a line are skipped (counted in the log, never named).
+
+Privacy: only VRChat names are written. Emails / real names are never
+requested, printed or saved. GitHub Actions logs of a public repo are public.
+
+Environment variables:
+  PATREON_TOKEN        Creator's Access Token (v2 client). Required (not in --mock).
+  PATREON_CAMPAIGN_ID  Optional. If empty, the token's first campaign is used.
+  VIP_TIERS            Optional. Comma-separated tier titles or tier ids that
+                       give VIP. Empty = every active paying patron is VIP.
+  ALLOW_EMPTY          Set to 1 to allow writing an empty list over a non-empty one.
+
+Usage:
+  python sync_patreon.py                 # live, writes vip.txt
+  python sync_patreon.py --dry-run       # live, prints result count only
+  python sync_patreon.py --mock FILE     # offline test with a saved API response
+"""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+API = "https://www.patreon.com/api/oauth2/v2"
+USER_AGENT = "VRChat-VIP-Sync/1.0"
+OUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vip.txt")
+NOTE_RE = re.compile(r"^\s*vrc(?:hat)?\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+MAX_NAME_LEN = 64
+
+
+def fail(msg):
+    print("ERROR: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def api_get(url, token):
+    req = urllib.request.Request(url, headers={
+        "Authorization": "Bearer " + token,
+        "User-Agent": USER_AGENT,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        # Body may echo request details; print status only.
+        fail("Patreon API returned HTTP %d for %s" % (e.code, url.split("?")[0]))
+    except urllib.error.URLError as e:
+        fail("Network error: %s" % e.reason)
+
+
+def get_campaign_id(token):
+    cid = os.environ.get("PATREON_CAMPAIGN_ID", "").strip()
+    if cid:
+        return cid
+    data = api_get(API + "/campaigns", token)
+    camps = data.get("data") or []
+    if not camps:
+        fail("This token has no campaign. Use the Creator's Access Token of your creator account.")
+    return camps[0]["id"]
+
+
+def fetch_pages(token, campaign_id):
+    """Yields each raw page of the members endpoint."""
+    params = {
+        "include": "currently_entitled_tiers",
+        "fields[member]": "patron_status,note",
+        "fields[tier]": "title",
+        "page[count]": "1000",
+    }
+    while True:
+        url = "%s/campaigns/%s/members?%s" % (API, campaign_id, urllib.parse.urlencode(params))
+        page = api_get(url, token)
+        yield page
+        cursor = (((page.get("meta") or {}).get("pagination") or {}).get("cursors") or {}).get("next")
+        if not cursor:
+            break
+        params["page[cursor]"] = cursor
+
+
+def clean_name(raw):
+    name = raw.replace("\r", " ").replace("\n", " ").strip()
+    name = name.lstrip("#").strip()
+    if not name or len(name) > MAX_NAME_LEN:
+        return None
+    return name
+
+
+def extract(pages, vip_tiers):
+    names = set()
+    stats = {"active": 0, "vip_tier": 0, "no_name": 0}
+    for page in pages:
+        tier_titles = {}
+        for inc in page.get("included") or []:
+            if inc.get("type") == "tier":
+                tier_titles[inc["id"]] = ((inc.get("attributes") or {}).get("title") or "").strip().lower()
+
+        for m in page.get("data") or []:
+            attrs = m.get("attributes") or {}
+            if attrs.get("patron_status") != "active_patron":
+                continue
+            stats["active"] += 1
+
+            tiers = (((m.get("relationships") or {}).get("currently_entitled_tiers") or {}).get("data")) or []
+            tier_keys = set()
+            for t in tiers:
+                tier_keys.add(t["id"].lower())
+                if t["id"] in tier_titles:
+                    tier_keys.add(tier_titles[t["id"]])
+            if vip_tiers:
+                if not (tier_keys & vip_tiers):
+                    continue
+            elif not tiers:
+                continue  # active but not entitled to any tier
+            stats["vip_tier"] += 1
+
+            match = NOTE_RE.search(attrs.get("note") or "")
+            name = clean_name(match.group(1)) if match else None
+            if not name:
+                stats["no_name"] += 1
+                continue
+            names.add(name)
+    return sorted(names, key=lambda s: s.lower()), stats
+
+
+def read_existing():
+    if not os.path.exists(OUT_FILE):
+        return []
+    with open(OUT_FILE, encoding="utf-8") as f:
+        return [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+
+
+def main():
+    args = sys.argv[1:]
+    dry = "--dry-run" in args
+    vip_tiers = {t.strip().lower() for t in os.environ.get("VIP_TIERS", "").split(",") if t.strip()}
+
+    if "--mock" in args:
+        path = args[args.index("--mock") + 1]
+        with open(path, encoding="utf-8") as f:
+            mock = json.load(f)
+        pages = mock if isinstance(mock, list) else [mock]
+    else:
+        token = os.environ.get("PATREON_TOKEN", "").strip()
+        if not token:
+            fail("PATREON_TOKEN is not set (add it as a GitHub Actions secret).")
+        pages = fetch_pages(token, get_campaign_id(token))
+
+    names, stats = extract(pages, vip_tiers)
+    print("Active patrons: %d | in VIP tiers: %d | missing 'vrc:' note: %d | VIP names: %d"
+          % (stats["active"], stats["vip_tier"], stats["no_name"], len(names)))
+
+    if dry:
+        return
+
+    old = read_existing()
+    if not names and old and os.environ.get("ALLOW_EMPTY") != "1":
+        fail("New list is empty but vip.txt has %d names. Not overwriting "
+             "(check VIP_TIERS). Set ALLOW_EMPTY=1 to force." % len(old))
+
+    if names == old:
+        print("No change.")
+        return
+
+    with open(OUT_FILE, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# VIP list - auto-generated from Patreon. Do not edit by hand.\n")
+        for n in names:
+            f.write(n + "\n")
+    print("vip.txt updated.")
+
+
+if __name__ == "__main__":
+    main()
