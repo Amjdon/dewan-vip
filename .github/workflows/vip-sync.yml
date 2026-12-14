@@ -37,6 +37,23 @@ jobs:
           fi
           git config user.name "vip-sync-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vip.txt
-          git commit -m "Update VIP list"
-          git push
+          cp vip.txt "$RUNNER_TEMP/vip.txt"
+          # Another run may push first: take the newest main, put our fresh list on top, retry.
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            cp "$RUNNER_TEMP/vip.txt" vip.txt
+            if git diff --quiet -- vip.txt; then
+              echo "Already up to date."
+              exit 0
+            fi
+            git add vip.txt
+            git commit -q -m "Update VIP list"
+            if git push -q origin HEAD:main; then
+              echo "Pushed (attempt $attempt)."
+              exit 0
+            fi
+            sleep $((attempt * 3))
+          done
+          echo "Could not push after 5 attempts."
+          exit 1
