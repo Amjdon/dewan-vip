@@ -2,7 +2,7 @@ name: Patreon VIP sync
 
 on:
   schedule:
-    - cron: "17 */3 * * *"   # every 3 hours
+    - cron: "*/10 * * * *"   # every 10 minutes
   workflow_dispatch: {}       # "Run workflow" button for a manual update
 
 permissions:

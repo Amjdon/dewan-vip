@@ -10,6 +10,7 @@ Where the VRChat name comes from:
   The "note" you write on each member in Patreon (Audience / Relationship
   manager). Put a line like:
       vrc: Their VRChat Name
+  Several "vrc:" lines are allowed (alt accounts, or old + new name).
   Patrons without such a line are skipped (counted in the log, never named).
 
 Privacy: only VRChat names are written. Emails / real names are never
@@ -127,12 +128,12 @@ def extract(pages, vip_tiers):
                 continue  # active but not entitled to any tier
             stats["vip_tier"] += 1
 
-            match = NOTE_RE.search(attrs.get("note") or "")
-            name = clean_name(match.group(1)) if match else None
-            if not name:
+            # Every "vrc:" line counts: alt accounts, or old + new name after a rename.
+            found = [n for n in (clean_name(x) for x in NOTE_RE.findall(attrs.get("note") or "")) if n]
+            if not found:
                 stats["no_name"] += 1
                 continue
-            names.add(name)
+            names.update(found)
     return sorted(names, key=lambda s: s.lower()), stats
 
 
