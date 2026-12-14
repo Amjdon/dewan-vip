@@ -30,6 +30,7 @@ jobs:
           PATREON_TOKEN: ${{ secrets.PATREON_TOKEN }}
           PATREON_CAMPAIGN_ID: ${{ vars.PATREON_CAMPAIGN_ID }}
           VIP_TIERS: ${{ vars.VIP_TIERS }}
+          PATREON_CACHE: ${{ runner.temp }}/patreon.json
         run: python sync_patreon.py
 
       - name: Commit if changed
@@ -40,12 +41,12 @@ jobs:
           fi
           git config user.name "vip-sync-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          cp vip.txt "$RUNNER_TEMP/vip.txt"
-          # Another run may push first: take the newest main, put our fresh list on top, retry.
+          # Someone (you on GitHub, or another run) may push first: take the newest main,
+          # keep its hand-written names, re-apply the Patreon names from this run, retry.
           for attempt in 1 2 3 4 5; do
             git fetch -q origin main
             git reset -q --hard origin/main
-            cp "$RUNNER_TEMP/vip.txt" vip.txt
+            PATREON_CACHE="$RUNNER_TEMP/patreon.json" python sync_patreon.py --cached
             if git diff --quiet -- vip.txt; then
               echo "Already up to date."
               exit 0

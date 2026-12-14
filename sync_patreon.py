@@ -162,52 +162,85 @@ def merge(a, b):
     return sorted(seen.values(), key=lambda s: s.lower())
 
 
+MANUAL_HEAD = "# ===== اسماء ثابتة: اكتب اسماءك تحت هذا السطر، كل اسم في سطر (ما تنمسح) ====="
+AUTO_HEAD = "# ===== اسماء باتريون: تتحدث تلقائيا، لا تعدل تحت هذا السطر ====="
+
+
+def clean_lines(lines):
+    out = []
+    for l in lines:
+        l = l.strip()
+        if l and not l.startswith("#"):
+            n = clean_name(l)
+            if n:
+                out.append(n)
+    return out
+
+
 def read_existing():
+    """Returns (manual names, auto names) from the current vip.txt.
+    Manual = lines between the two headers. A file without headers is all auto."""
     if not os.path.exists(OUT_FILE):
-        return []
+        return [], []
     with open(OUT_FILE, encoding="utf-8") as f:
-        return [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+        lines = f.read().splitlines()
+    heads = [i for i, l in enumerate(lines) if l.strip().startswith("# =====")]
+    if len(heads) < 2:
+        return [], clean_lines(lines)
+    return clean_lines(lines[heads[0] + 1:heads[1]]), clean_lines(lines[heads[1] + 1:])
 
 
 def main():
     args = sys.argv[1:]
     dry = "--dry-run" in args
+    cache = os.environ.get("PATREON_CACHE", "")
     vip_tiers = {t.strip().lower() for t in os.environ.get("VIP_TIERS", "").split(",") if t.strip()}
 
-    if "--mock" in args:
-        path = args[args.index("--mock") + 1]
-        with open(path, encoding="utf-8") as f:
-            mock = json.load(f)
-        pages = mock if isinstance(mock, list) else [mock]
+    if "--cached" in args:
+        # Re-apply the Patreon names fetched earlier in this run on top of the newest vip.txt.
+        with open(cache, encoding="utf-8") as f:
+            patreon = json.load(f)
     else:
-        token = os.environ.get("PATREON_TOKEN", "").strip()
-        if not token:
-            fail("PATREON_TOKEN is not set (add it as a GitHub Actions secret).")
-        pages = fetch_pages(token, get_campaign_id(token))
+        if "--mock" in args:
+            path = args[args.index("--mock") + 1]
+            with open(path, encoding="utf-8") as f:
+                mock = json.load(f)
+            pages = mock if isinstance(mock, list) else [mock]
+        else:
+            token = os.environ.get("PATREON_TOKEN", "").strip()
+            if not token:
+                fail("PATREON_TOKEN is not set (add it as a GitHub Actions secret).")
+            pages = fetch_pages(token, get_campaign_id(token))
+        names, stats = extract(pages, vip_tiers)
+        patreon = sorted(names, key=lambda s: s.lower())
+        print("Active patrons: %d | in VIP tiers: %d | missing 'vrc:' note: %d | from Patreon: %d"
+              % (stats["active"], stats["vip_tier"], stats["no_name"], len(patreon)))
+        if cache:
+            with open(cache, "w", encoding="utf-8") as f:
+                json.dump(patreon, f, ensure_ascii=False)
 
-    names, stats = extract(pages, vip_tiers)
-    permanent = read_permanent()
-    patreon_count = len(names)
-    names = merge(names, permanent)
-    print("Active patrons: %d | in VIP tiers: %d | missing 'vrc:' note: %d | from Patreon: %d | permanent: %d | VIP names: %d"
-          % (stats["active"], stats["vip_tier"], stats["no_name"], patreon_count, len(permanent), len(names)))
+    manual, old_auto = read_existing()
+    keep = merge(manual, [])                       # manual section stays exactly the user's names (deduped)
+    taken = {n.lower() for n in keep}
+    auto = [n for n in merge(patreon, read_permanent()) if n.lower() not in taken]
+    print("Fixed (hand-written): %d | Patreon + permanent.txt: %d | total: %d"
+          % (len(keep), len(auto), len(keep) + len(auto)))
 
     if dry:
         return
 
-    old = read_existing()
-    if not names and old and os.environ.get("ALLOW_EMPTY") != "1":
-        fail("New list is empty but vip.txt has %d names. Not overwriting "
-             "(check VIP_TIERS). Set ALLOW_EMPTY=1 to force." % len(old))
+    if not patreon and old_auto and os.environ.get("ALLOW_EMPTY") != "1":
+        fail("Patreon gave no names but vip.txt has %d auto names. Not overwriting "
+             "(check VIP_TIERS). Set ALLOW_EMPTY=1 to force." % len(old_auto))
 
-    if names == old:
-        print("No change.")
-        return
-
+    text = "\n".join([MANUAL_HEAD] + keep + ["", AUTO_HEAD] + auto) + "\n"
+    if os.path.exists(OUT_FILE):
+        with open(OUT_FILE, encoding="utf-8") as f:
+            if f.read() == text:
+                print("No change.")
+                return
     with open(OUT_FILE, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# VIP list - auto-generated from Patreon. Do not edit by hand.\n")
-        for n in names:
-            f.write(n + "\n")
+        f.write(text)
     print("vip.txt updated.")
 
 
