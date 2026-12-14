@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "*/10 * * * *"   # every 10 minutes
   workflow_dispatch: {}       # "Run workflow" button for a manual update
+  push:                       # editing permanent.txt updates the list right away
+    branches: [main]
+    paths: [permanent.txt]
 
 permissions:
   contents: write

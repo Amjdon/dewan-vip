@@ -39,6 +39,8 @@ import urllib.request
 API = "https://www.patreon.com/api/oauth2/v2"
 USER_AGENT = "VRChat-VIP-Sync/1.0"
 OUT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vip.txt")
+# Hand-written names that are always VIP (owner, admins, gifts). One VRChat name per line, # = comment.
+PERMANENT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permanent.txt")
 NOTE_RE = re.compile(r"^\s*vrc(?:hat)?\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 MAX_NAME_LEN = 64
 
@@ -137,6 +139,29 @@ def extract(pages, vip_tiers):
     return sorted(names, key=lambda s: s.lower()), stats
 
 
+def read_permanent():
+    if not os.path.exists(PERMANENT_FILE):
+        return []
+    with open(PERMANENT_FILE, encoding="utf-8") as f:
+        out = []
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name = clean_name(line)
+            if name:
+                out.append(name)
+        return out
+
+
+def merge(a, b):
+    """Union, case-insensitive, keeps the first spelling seen."""
+    seen = {}
+    for n in list(a) + list(b):
+        seen.setdefault(n.lower(), n)
+    return sorted(seen.values(), key=lambda s: s.lower())
+
+
 def read_existing():
     if not os.path.exists(OUT_FILE):
         return []
@@ -161,8 +186,11 @@ def main():
         pages = fetch_pages(token, get_campaign_id(token))
 
     names, stats = extract(pages, vip_tiers)
-    print("Active patrons: %d | in VIP tiers: %d | missing 'vrc:' note: %d | VIP names: %d"
-          % (stats["active"], stats["vip_tier"], stats["no_name"], len(names)))
+    permanent = read_permanent()
+    patreon_count = len(names)
+    names = merge(names, permanent)
+    print("Active patrons: %d | in VIP tiers: %d | missing 'vrc:' note: %d | from Patreon: %d | permanent: %d | VIP names: %d"
+          % (stats["active"], stats["vip_tier"], stats["no_name"], patreon_count, len(permanent), len(names)))
 
     if dry:
         return
