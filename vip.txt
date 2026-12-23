@@ -1,5 +1,6 @@
 # ===== اسماء ثابتة: اكتب اسماءك تحت هذا السطر، كل اسم في سطر (ما تنمسح) =====
 Breads
+CJ-396
 COZMOツ
 MOOX
 Rwkq
@@ -8,7 +9,6 @@ SHRR
 ZRARKII
 ~FL~
 ୨୧ Suzie ୨୧
-CJ-396
 
 # ===== اسماء باتريون: تتحدث تلقائيا، لا تعدل تحت هذا السطر =====
 Azoz da2f
@@ -16,9 +16,7 @@ dzq8
 IIKERYU
 Sniper-q8
 Tanjiro __
-Phlebitis
 VΛRΛ
-IIKERYU
 xxxxx_h
 ~ f ~
 ×Trax×
